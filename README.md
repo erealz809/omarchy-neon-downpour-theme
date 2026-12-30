@@ -8,9 +8,11 @@ sound effects.
 
 ## Install
 
-Clone or copy this folder anywhere, then run this inside it:
+For the full desktop (bar, HUD and sounds):
 
 ```bash
+git clone https://github.com/erealz809/omarchy-neon-downpour-theme
+cd omarchy-neon-downpour-theme
 ./install.sh
 ```
 
@@ -18,8 +20,10 @@ It copies the theme to `~/.config/omarchy/themes/neon-downpour`, connects the
 extras and switches to it. Use `./install.sh --no-apply` to install without
 switching.
 
-Selecting the theme without running the installer gives you the colors and
-wallpapers only.
+**Installed it from the Omarchy theme marketplace?** That gives you the colors and
+wallpapers only, because Omarchy doesn't install code from themes. To add the
+rest, switch to another theme, run `omarchy theme remove neon-downpour`, then
+use the commands above.
 
 **Requirements:** Omarchy 4, PipeWire, `jq`, `python3` and `dbus-monitor`.
 A normal Omarchy install should already have them.
