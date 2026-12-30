@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Desktop sounds for the Neon Downpour theme.
+
+  neon-sounds on | off | status
+  neon-sounds volume 0-100
+  neon-sounds mute <sound> | unmute <sound>     e.g. neon-sounds mute workspace
+  neon-sounds test [sound]
+  neon-sounds daemon                            (started by neon-sounds.service)
+"""
+import ctypes, glob, json, os, select, socket, struct, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SOUNDS = HERE / "sounds"
+CONF = Path.home() / ".config/neon-sounds.json"
+THEME = Path.home() / ".local/state/omarchy/current/theme.name"
+NAMES = ("startup", "open", "close", "workspace", "menu", "fullscreen", "notify", "select", "confirm", "launch", "focus")
+MENUS = {"omarchy-menu", "omarchy-clipboard", "omarchy-emojis", "omarchy-image-selector", "omarchy-keyboard-panel"}
+GAP = {"workspace": .12, "notify": .6, "menu": .2, "select": .035, "launch": .5, "focus": .15}      # shortest time between repeats
+
+
+def conf():
+    c = {"enabled": True, "volume": 60, "muted": []}
+    try:
+        c.update(json.loads(CONF.read_text()))
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def save(c):
+    CONF.write_text(json.dumps(c, indent=2) + "\n")
+
+
+def play(name, c):
+    return subprocess.Popen(["pw-play", "--media-role=Notification", f"--volume={c['volume'] / 100:.2f}", str(SOUNDS / f"{name}.wav")],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def theme_on():
+    try:
+        return THEME.read_text().strip() == "neon-downpour"
+    except OSError:
+        return False
+
+
+def fullscreen_now():
+    """True while the focused window is fullscreen: films and games stay undisturbed."""
+    try:
+        w = json.loads(subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=1).stdout)
+        return int(w.get("fullscreen", 0)) >= 2
+    except Exception:
+        return False
+
+
+def do_not_disturb():
+    try:
+        return subprocess.run(["omarchy-shell", "notifications", "isDnd"], capture_output=True, text=True, timeout=1).stdout.strip() == "on"
+    except Exception:
+        return False
+
+
+def watch_launches():
+    """App launches show up as new app-*.scope files in systemd's transient folder."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    folder = os.environ["XDG_RUNTIME_DIR"] + "/systemd/transient"
+    if fd < 0 or libc.inotify_add_watch(fd, folder.encode(), 0x100 | 0x80) < 0:     # created, moved in
+        sys.exit("cannot watch app launches")
+    return fd
+
+
+def launched(data):
+    i = 0
+    while i < len(data):
+        size = struct.unpack_from("iIII", data, i)[3]
+        name = data[i + 16:i + 16 + size].rstrip(b"\0").decode("utf-8", "replace")
+        i += 16 + size
+        # Omarchy's own background helpers are not apps.
+        if name.startswith("app-Hyprland-") and name.endswith(".scope") and not name[13:].startswith(("omarchy\\x2d", "desktop\\x2dconky")):
+            return True
+    return False
+
+
+def menu_socket():
+    """The menu wrapper (plugin <user>.menu) writes sound names here, one per line."""
+    path = os.environ["XDG_RUNTIME_DIR"] + "/neon-sounds.sock"
+    if os.path.exists(path):
+        os.unlink(path)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(path)
+    os.chmod(path, 0o600)
+    s.listen(2)
+    return s
+
+
+def daemon():
+    base = os.environ["XDG_RUNTIME_DIR"] + "/hypr/"
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    path = f"{base}{sig}/.socket2.sock"
+    if not sig or not os.path.exists(path):
+        found = sorted(glob.glob(base + "*/.socket2.sock"), key=os.path.getmtime)
+        if not found:
+            sys.exit("Hyprland is not running")
+        path = found[-1]
+    hypr = socket.socket(socket.AF_UNIX)
+    hypr.connect(path)
+    # --profile prints only who called what, never the text of a notification.
+    bus = subprocess.Popen(["dbus-monitor", "--session", "--profile",
+                            "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    last, running, pending = {}, [], b""
+
+    def fire(name, even_fullscreen=False):
+        now = time.monotonic()
+        running[:] = [p for p in running if p.poll() is None]
+        c = conf()
+        if not c["enabled"] or name in c["muted"] or not theme_on() or len(running) >= 4:
+            return
+        if now - last.get(name, -9) < GAP.get(name, .08):
+            return
+        # A new window often drags a workspace change along; one sound is enough.
+        if name == "open" and now - last.get("launch", -9) < .25:
+            return
+        if name in ("open", "close") and now - last.get("workspace", -9) < .1:
+            return
+        if not even_fullscreen and fullscreen_now():
+            return
+        if name == "notify" and do_not_disturb():
+            return
+        last[name] = now
+        running.append(play(name, c))
+
+    was_on = theme_on()
+    if was_on and time.time() - os.path.getmtime(path) < 60:
+        fire("startup")
+    apps, server, clients = watch_launches(), menu_socket(), []
+    # Focus also moves when windows open, close or change workspace. Wait a moment
+    # and stay silent if one of those explains it.
+    window, focus_due, busy = None, 0.0, -9.0
+    quiet_until = time.monotonic() + 2
+    while True:
+        ready, _, _ = select.select([hypr, bus.stdout, apps, server, *clients], [], [], max(0, focus_due - time.monotonic()) if focus_due else 3)
+        on = theme_on()
+        if on and not was_on:
+            fire("startup")
+        was_on = on
+        if hypr in ready:
+            data = hypr.recv(65536)
+            if not data:
+                bus.terminate()
+                return
+            *lines, pending = (pending + data).split(b"\n")
+            for line in lines:
+                ev, _, arg = line.decode("utf-8", "replace").partition(">>")
+                now = time.monotonic()
+                if ev in ("openwindow", "closewindow", "workspace", "fullscreen", "movewindow"):
+                    busy, focus_due = now, 0.0
+                elif ev == "activewindowv2" and arg and arg != window:
+                    if window and now - busy > .25:
+                        focus_due = now + .06
+                    window = arg
+                if now < quiet_until:
+                    continue
+                if ev == "openwindow":
+                    fire("open")
+                elif ev == "closewindow":
+                    fire("close")
+                elif ev == "workspace":
+                    fire("workspace")
+                elif ev == "openlayer" and arg in MENUS:
+                    fire("menu")
+                elif ev == "fullscreen" and arg == "1":
+                    fire("fullscreen", True)
+        if focus_due and time.monotonic() >= focus_due:
+            focus_due = 0.0
+            if time.monotonic() > quiet_until:
+                fire("focus")
+        if apps in ready and launched(os.read(apps, 65536)) and time.monotonic() > quiet_until:
+            fire("launch")
+        if server in ready:
+            clients.append(server.accept()[0])
+        for cl in [x for x in clients if x in ready]:
+            try:
+                said = cl.recv(1024)
+            except OSError:
+                said = b""
+            if not said:
+                clients.remove(cl)
+                cl.close()
+            for word in set(said.decode("ascii", "ignore").split()) & {"select", "confirm"}:
+                fire(word)
+        if bus.stdout in ready:
+            data = os.read(bus.stdout.fileno(), 65536)
+            if not data:
+                sys.exit("lost the notification feed")       # systemd restarts us
+            if b"\tNotify" in data:
+                fire("notify")
+
+
+def main():
+    a = sys.argv[1:] or ["status"]
+    c = conf()
+    if a[0] == "daemon":
+        return daemon()
+    if a[0] in ("on", "off"):
+        c["enabled"] = a[0] == "on"; save(c)
+    elif a[0] == "volume" and len(a) == 2 and a[1].isdigit():
+        c["volume"] = min(100, int(a[1])); save(c); play("open", c).wait()
+    elif a[0] in ("mute", "unmute") and len(a) == 2 and a[1] in NAMES:
+        c["muted"] = sorted(set(c["muted"]) - {a[1]} | ({a[1]} if a[0] == "mute" else set())); save(c)
+    elif a[0] == "test" and (len(a) == 1 or a[1] in NAMES):
+        for n in a[1:] or NAMES:
+            print(n, flush=True); play(n, c).wait(); time.sleep(.35)
+        return
+    elif a[0] != "status":
+        sys.exit(__doc__ + "\nSounds: " + ", ".join(NAMES))
+    print(f"Sounds {'on' if c['enabled'] else 'off'}, volume {c['volume']}%, muted: {', '.join(c['muted']) or 'none'}")
+
+
+main()

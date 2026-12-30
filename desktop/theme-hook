@@ -1,0 +1,42 @@
+#!/bin/bash
+# Runs after every theme change ($1 is the theme's slug). Neon Downpour turns on
+# its bar, workspaces, Conky and desktop sounds; any other theme turns them off again.
+here="$HOME/.config/omarchy/themes/neon-downpour/desktop"
+plugins="$HOME/.config/omarchy/plugins"
+config="$HOME/.config/omarchy/shell.json"
+
+bar_is() { [[ $(jq -r '.bar.id // "omarchy.bar"' "$config") == "$1" ]]; }
+on_bar() { jq -e --arg id "$1" '[.bar.layout[]?[]?.id] | index($id)' "$config" >/dev/null; }
+
+if [[ $1 == neon-downpour ]]; then
+  for id in erealz.bar erealz.workspaces erealz.menu; do
+    if [[ ! -e $plugins/$id ]]; then
+      ln -sfn "$here/plugins/$id" "$plugins/$id"
+      omarchy-shell shell rescanPlugins >/dev/null
+      sleep 1
+    fi
+  done
+  bar_is erealz.bar || omarchy-plugin-enable erealz.bar
+  on_bar erealz.workspaces || omarchy-plugin-enable erealz.workspaces
+  # Sounds: the player, its command, and the menu that reports selections to it.
+  on_bar erealz.menu || omarchy-plugin-enable erealz.menu
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$here/neon-sounds" "$HOME/.local/bin/neon-sounds"
+  systemctl --user is-enabled -q neon-sounds.service 2>/dev/null || systemctl --user enable -q "$here/neon-sounds.service"
+  # Closes the theme switcher's lock files, which must not outlive this script.
+  systemctl --user start neon-sounds.service 8>&- 9>&-
+  if pgrep -x conky >/dev/null; then
+    pkill -USR1 -x conky
+  else
+    # Without the theme switcher's lock files, which Conky would hold open.
+    setsid uwsm-app -- "$here/desktop-conky" </dev/null >/dev/null 2>&1 8>&- 9>&- &
+  fi
+else
+  # Leaves a bar or Conky that isn't this theme's alone.
+  on_bar erealz.workspaces && omarchy-plugin-disable erealz.workspaces
+  on_bar erealz.menu && omarchy-plugin-disable erealz.menu
+  # The sound player stays up but silent, so it can greet the theme's return.
+  bar_is erealz.bar && omarchy-bar reset
+  pkill -f "conky -c $here/conky.conf"
+fi
+exit 0

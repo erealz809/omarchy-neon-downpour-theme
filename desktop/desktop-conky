@@ -1,0 +1,10 @@
+#!/bin/bash
+# Runs the Conky that ships with the current Omarchy theme, if it has one
+# (<theme>/desktop/conky.conf). Uses the official AppImage because the conky
+# 1.25.2 package crashes on Wayland.
+theme=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)
+conf="$HOME/.config/omarchy/themes/$theme/desktop/conky.conf"
+[[ -n $theme && -f $conf ]] || exit 0
+app="$HOME/.local/share/conky/conky-1.27.3.AppImage"
+[[ -x $app ]] || exit 0
+exec "$app" -c "$conf"

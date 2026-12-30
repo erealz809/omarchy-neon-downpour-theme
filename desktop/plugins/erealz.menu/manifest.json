@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "erealz.menu",
+  "name": "Omarchy menu with sounds",
+  "version": "1.0.0",
+  "author": "Omarchy",
+  "description": "Omarchy's own menu, plus Neon Downpour's selection sounds",
+  "kinds": [
+    "menu",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "menu": "Menu.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Omarchy menu with sounds",
+    "description": "Launches the Omarchy menu",
+    "category": "Compositor",
+    "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.menu"
+  }
+}

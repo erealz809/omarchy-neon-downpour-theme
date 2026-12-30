@@ -1,0 +1,9 @@
+[bar]
+background       = "#07141b"
+background-alpha = 1.0
+text             = "#d3eaf0"
+active           = "#ff4560"
+scale-with-font  = true
+# Room for the neon islands and their glow.
+size-horizontal  = 38
+size-vertical    = 40
